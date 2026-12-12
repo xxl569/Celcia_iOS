@@ -1,0 +1,192 @@
+name: Build Celcia iOS TrollStore IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3-stable"
+  GODOT_TEMPLATES_DIR_NAME: "4.3.stable"
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+  APP_NAME: "Celcia_iOS"
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust & aarch64-apple-ios target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/aarch64-apple-ios
+          key: ${{ runner.os }}-cargo-ios-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-ios-
+
+      - name: Build Rust iOS arm64 static library
+        run: |
+          set -euo pipefail
+          export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}"
+          cargo build --release --target aarch64-apple-ios -p odn_godot
+          mkdir -p project/bin/ios
+          cp -f target/aarch64-apple-ios/release/libodn_godot.a project/bin/ios/libodn_godot.a
+          LIPO_OUT="$(lipo -info project/bin/ios/libodn_godot.a)"
+          echo "${LIPO_OUT}"
+          echo "${LIPO_OUT}" | grep -q "arm64"
+          if echo "${LIPO_OUT}" | grep -Eq "x86_64|i386"; then
+            echo "ERROR: libodn_godot.a contains non-arm64 slices!" >&2
+            exit 1
+          fi
+          (nm -gU project/bin/ios/libodn_godot.a 2>/dev/null || true) | grep -q "gdext_rust_init"
+          echo "Rust aarch64-apple-ios static library verified (pure arm64 + gdext_rust_init)."
+
+      - name: Install Godot 4.3-stable & iOS Export Templates
+        run: |
+          set -euo pipefail
+          GODOT_ZIP="Godot_v${GODOT_VERSION}_macos.universal.zip"
+          TPZ_FILE="Godot_v${GODOT_VERSION}_export_templates.tpz"
+          BASE_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+
+          curl -fL --retry 3 "${BASE_URL}/${GODOT_ZIP}" -o "/tmp/${GODOT_ZIP}"
+          unzip -q -o "/tmp/${GODOT_ZIP}" -d /tmp/godot_app
+          chmod +x /tmp/godot_app/Godot.app/Contents/MacOS/Godot
+
+          curl -fL --retry 3 "${BASE_URL}/${TPZ_FILE}" -o "/tmp/${TPZ_FILE}"
+          TEMPLATES_DIR="${HOME}/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATES_DIR_NAME}"
+          mkdir -p "${TEMPLATES_DIR}"
+          unzip -q -o "/tmp/${TPZ_FILE}" -d /tmp/godot_templates
+          mv /tmp/godot_templates/templates/* "${TEMPLATES_DIR}/"
+          ls -lh "${TEMPLATES_DIR}/ios.zip"
+
+      - name: Install ldid for TrollStore entitlements signing
+        run: |
+          set -euo pipefail
+          brew install ldid
+          ldid -h >/dev/null 2>&1 || true
+
+      - name: Export Godot iOS Xcode Project & PCK
+        run: |
+          set -euo pipefail
+          GODOT_BIN="/tmp/godot_app/Godot.app/Contents/MacOS/Godot"
+          mkdir -p project/build/ios artifacts reports
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --import --quit || true
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --export-release "iOS" "build/ios/${APP_NAME}.xcodeproj"
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --export-pack "iOS" "${PWD}/artifacts/${APP_NAME}.pck"
+          ls -lh "artifacts/${APP_NAME}.pck"
+
+      - name: Sanitize Xcode pbxproj duplicate static library references
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          pbx = Path("project/build/ios/Celcia_iOS.xcodeproj/project.pbxproj")
+          assert pbx.is_file(), f"Missing {pbx}"
+          text = pbx.read_text(encoding="utf-8")
+          lines = text.splitlines(keepends=True)
+
+          # 移除 PBXFrameworksBuildPhase 中由 Godot 导出的 libodn_godot.a 引用，
+          # 避免与 OTHER_LDFLAGS 中的 -force_load 发生重复静态库链接冲突。
+          removed = 0
+          in_frameworks_phase = False
+          out = []
+          for line in lines:
+              if "/* Begin PBXFrameworksBuildPhase section */" in line:
+                  in_frameworks_phase = True
+              elif "/* End PBXFrameworksBuildPhase section */" in line:
+                  in_frameworks_phase = False
+
+              if in_frameworks_phase and "libodn_godot.a" in line:
+                  removed += 1
+                  continue
+              out.append(line)
+
+          pbx.write_text("".join(out), encoding="utf-8")
+          print(f"[pbxproj] removed {removed} libodn_godot.a PBXFrameworksBuildPhase entries (delegated to -force_load).")
+          PY
+
+      - name: Build App via xcodebuild (arm64, unsigned, -force_load)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "project/build/ios/${APP_NAME}.xcodeproj" \
+            -scheme "${APP_NAME}" \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath project/build/ios/derived \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}" \
+            OTHER_LDFLAGS='$(inherited) -force_load $(PROJECT_DIR)/../../bin/ios/libodn_godot.a -Wl,-u,_gdext_rust_init' \
+            build
+
+      - name: Sign with ldid & Package TrollStore IPA + Shell.zip
+        run: |
+          set -euo pipefail
+          APP_DIR="$(find project/build/ios/derived/Build/Products/Release-iphoneos -maxdepth 2 -name '*.app' -print -quit)"
+          test -d "${APP_DIR}"
+          # 清理任何可能被误打进 .app 内的静态库或垃圾文件
+          find "${APP_DIR}" -name '*.a' -delete || true
+          find "${APP_DIR}" -name '.DS_Store' -delete || true
+
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP_DIR}/Info.plist")"
+          BIN_PATH="${APP_DIR}/${EXEC_NAME}"
+          chmod +x "${BIN_PATH}"
+
+          # 纯 arm64 与入口符号硬检
+          BIN_LIPO="$(lipo -info "${BIN_PATH}")"
+          echo "${BIN_LIPO}"
+          echo "${BIN_LIPO}" | grep -q "arm64"
+          if echo "${BIN_LIPO}" | grep -Eq "x86_64|i386"; then
+            echo "ERROR: ${BIN_PATH} contains non-arm64 slices!" >&2
+            exit 1
+          fi
+          (nm -gU "${BIN_PATH}" 2>/dev/null || true) | grep -q "gdext_rust_init"
+          echo "Verified _gdext_rust_init exported in linked app binary."
+
+          # TrollStore 三大权限签名与 ldid -e 硬检
+          ldid -Stools/Entitlements_TrollStore.plist "${BIN_PATH}"
+          ENT_OUT="$(ldid -e "${BIN_PATH}")"
+          echo "${ENT_OUT}"
+          echo "${ENT_OUT}" | grep -q "com.apple.developer.kernel.extended-virtual-addressing"
+          echo "${ENT_OUT}" | grep -q "com.apple.developer.kernel.increased-memory-limit"
+          echo "${ENT_OUT}" | grep -q "get-task-allow"
+
+          python3 tools/package_trollstore_ipa.py package \
+            --app-shell "${APP_DIR}" \
+            --pck "artifacts/${APP_NAME}.pck" \
+            --out-shell "artifacts/${APP_NAME}_Shell.zip" \
+            --output "artifacts/${APP_NAME}_TrollStore.ipa"
+
+          python3 tools/package_trollstore_ipa.py verify-ipa \
+            --ipa "artifacts/${APP_NAME}_TrollStore.ipa" \
+            --ldid ldid \
+            --report "reports/ipa_report.json"
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Celcia_iOS_TrollStore_Bundle
+          path: |
+            artifacts/${{ env.APP_NAME }}_TrollStore.ipa
+            artifacts/${{ env.APP_NAME }}_Shell.zip
+            artifacts/${{ env.APP_NAME }}.pck
+            reports/ipa_report.json
+          retention-days: 14

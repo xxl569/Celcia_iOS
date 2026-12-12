@@ -1,0 +1,12 @@
+[package]
+name = "odn_godot"
+version.workspace = true
+edition.workspace = true
+description = "圣骑士塞尔西娅 ～恶毒的公主～ (VALKYRIA ODN) Godot 4.3 GDExtension 桥接层 (cdylib + staticlib)"
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+godot = { version = "0.2", features = ["api-4-3"] }
+odn_core = { path = "../odn_core" }

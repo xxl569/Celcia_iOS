@@ -1,0 +1,14 @@
+[package]
+name = "odn_core"
+version.workspace = true
+edition.workspace = true
+description = "圣骑士塞尔西娅 ～恶毒的公主～ (VALKYRIA ODN) 纯 Rust 确定性核心引擎"
+
+[dependencies]
+encoding_rs = "0.8"
+memmap2 = "0.9"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+[dev-dependencies]

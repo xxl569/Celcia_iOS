@@ -166,7 +166,10 @@ impl MappedOdn16 {
     pub fn advise_dontneed(&self) {
         #[cfg(unix)]
         {
-            let _ = self.mmap.advise(memmap2::Advice::DontNeed);
+            // SAFETY: 仅在低内存/后台回调的独占同步时机调用，无活跃的 mmap 切片借用，且映射为只读文件页。
+            unsafe {
+                let _ = self.mmap.unchecked_advise(memmap2::UncheckedAdvice::DontNeed);
+            }
         }
     }
 
@@ -468,7 +471,10 @@ impl MappedOdn24 {
     pub fn advise_dontneed(&self) {
         #[cfg(unix)]
         {
-            let _ = self.mmap.advise(memmap2::Advice::DontNeed);
+            // SAFETY: 仅在低内存/后台回调的独占同步时机调用，无活跃的 mmap 切片借用，且映射为只读文件页。
+            unsafe {
+                let _ = self.mmap.unchecked_advise(memmap2::UncheckedAdvice::DontNeed);
+            }
         }
     }
 

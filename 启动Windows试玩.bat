@@ -10,9 +10,11 @@ if not exist "%GODOT_EXE%" (
     pause
     exit /b 1
 )
+set "ASSETS_DIR=U:/anti/yz/raw_games/10"
 echo 正在启动《圣骑士塞尔西娅 ～恶毒的公主～》Windows 1:1 试玩窗口...
+echo 当前外置资产目录：%ASSETS_DIR%
 echo 提示：支持拖入或命令行附加 --script=10 --block=0 参数直跳指定章节。
-"%GODOT_EXE%" --path "%PROJ_DIR%" -- %* > "%LOG_DIR%\celcia_pc_play.log" 2>&1
+"%GODOT_EXE%" --path "%PROJ_DIR%" -- --assets=%ASSETS_DIR% %* > "%LOG_DIR%\celcia_pc_play.log" 2>&1
 if errorlevel 1 (
     echo [ERROR] 游戏异常退出，请查看日志：%LOG_DIR%\celcia_pc_play.log
     pause

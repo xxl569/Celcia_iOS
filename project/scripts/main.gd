@@ -631,18 +631,31 @@ func detect_byoa_asset_dir() -> String:
 	for arg in _all_cmdline_args():
 		if arg.begins_with("--assets="):
 			candidates.append(arg.substr(9))
-	# iOS 沙盒 / 共享文档目录（包含应用 Documents/ 根目录本身）
+	# iOS 沙盒 / 共享文档目录（包含应用 Documents/ 根目录、常规子目录及任意单层子目录如 10/、game/）
 	var user_dir := OS.get_user_data_dir()
 	candidates.append(user_dir)
 	candidates.append(user_dir.path_join("game"))
 	candidates.append(user_dir.path_join("assets"))
+	if DirAccess.dir_exists_absolute(user_dir):
+		var uda := DirAccess.open(user_dir)
+		if uda != null:
+			uda.list_dir_begin()
+			var sub_name := uda.get_next()
+			while sub_name != "":
+				if uda.current_is_dir() and not sub_name.begins_with(".") and sub_name.to_lower() != "saves":
+					var sub_path := user_dir.path_join(sub_name)
+					if not candidates.has(sub_path):
+						candidates.append(sub_path)
+				sub_name = uda.get_next()
+			uda.list_dir_end()
 	var docs_dir := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
 	if not docs_dir.is_empty():
 		candidates.append(docs_dir)
 		candidates.append(docs_dir.path_join("CelciaGame"))
 		candidates.append(docs_dir.path_join("game"))
-	# P2-4: 仅 Windows 开发环境附带本地只读原盘路径
+	# P2-4: 仅 Windows 开发环境附带本地外置测试包与只读原盘路径（优先精简后的 iOS 外置包 raw_games/10）
 	if OS.get_name() == "Windows":
+		candidates.append("U:/anti/yz/raw_games/10")
 		candidates.append("U:/anti/yz/raw_games/9/game")
 		candidates.append("U:/anti/yz/raw_games/9")
 
@@ -1368,6 +1381,11 @@ func _on_stage_gui_input(event: InputEvent) -> void:
 				_touch_start_pos = te.position
 				_max_simultaneous_touches = 1
 				_gesture_consumed = false
+				# iOS 真机快进/自动播放单指按下瞬间 0 延迟急停，避免等抬起期间多飞句或微滑误触发菜单
+				if (_skip_mode or _auto_mode) and not _ui_hidden_by_user:
+					_stop_auto_and_skip()
+					_show_toast("已停止自动/快进")
+					_gesture_consumed = true
 			else:
 				_max_simultaneous_touches = maxi(_max_simultaneous_touches, _active_touches.size())
 				if _active_touches.size() >= 2 and not _gesture_consumed:
@@ -1602,6 +1620,9 @@ func _handle_low_memory_or_pause(pause_audio: bool) -> int:
 	if pause_audio:
 		_set_audio_paused(true)
 	if engine != null and engine.is_mounted():
+		# iOS 切后台/上滑划掉不会发 WM_CLOSE_REQUEST，退后台瞬间必须自动落盘全局已读与 CG/回想解锁
+		if pause_audio:
+			engine.flush_global_progress()
 		return int(engine.on_memory_warning())
 	return 0
 
@@ -1609,6 +1630,8 @@ func _handle_low_memory_or_pause(pause_audio: bool) -> int:
 func _set_audio_paused(paused: bool) -> void:
 	if is_instance_valid(bgm_player):
 		bgm_player.stream_paused = paused
+		if not paused and bgm_player.stream != null and not bgm_player.playing:
+			bgm_player.play()
 	# P1-2: 补齐 SE 切后台暂停/恢复
 	if is_instance_valid(se_player):
 		se_player.stream_paused = paused
@@ -1617,9 +1640,13 @@ func _set_audio_paused(paused: bool) -> void:
 	for p in bgse_players:
 		if is_instance_valid(p):
 			p.stream_paused = paused
+			if not paused and p.stream != null and not p.playing:
+				p.play()
 	for p in bgcv_players:
 		if is_instance_valid(p):
 			p.stream_paused = paused
+			if not paused and p.stream != null and not p.playing:
+				p.play()
 
 
 func _show_toast(msg: String) -> void:
